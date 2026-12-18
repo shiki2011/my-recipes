@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="theme-color" content="#F7F3EB">
+  <title>おうちレシピ帳</title>
+  <meta name="description" content="パスワードで保護された個人用レシピ帳">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Shippori+Mincho:wght@600;700&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body class="is-locked">
+  <!-- Encrypted Lock Screen -->
+  <div class="lock-screen" id="lockScreen" role="main" aria-label="パスワードロック画面">
+    <div class="lock-card" id="lockCard">
+      <div class="lock-mark" aria-hidden="true">膳</div>
+      <h1 class="lock-title">おうちレシピ帳</h1>
+      <p class="lock-desc">このページのデータと写真は AES-256-GCM で暗号化されています。<br>閲覧するにはパスワードを入力してください。</p>
+
+      <form id="unlockForm" class="lock-form" autocomplete="on">
+        <div class="lock-input-wrap">
+          <input
+            type="password"
+            id="lockPasswordInput"
+            name="password"
+            autocomplete="current-password"
+            placeholder="パスワードを入力"
+            required
+            autofocus
+          >
+          <button type="button" class="lock-eye-btn" id="lockEyeBtn" aria-label="パスワード表示切替" title="表示/非表示">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+        </div>
+
+        <label class="lock-remember">
+          <input type="checkbox" id="lockRememberCheck">
+          <span>この端末に記憶して次回から自動解除</span>
+        </label>
+
+        <button type="submit" class="btn btn-primary lock-submit" id="unlockSubmitBtn">
+          ロックを解除する
+        </button>
+
+        <p class="lock-error" id="lockError" role="alert" aria-live="polite"></p>
+      </form>
+
+      <p class="lock-footnote">
+        復号処理はお使いのブラウザ内のみで完結し、パスワードが外部へ送信されることはありません。
+      </p>
+    </div>
+  </div>
+
+  <!-- Main Recipe App -->
+  <div id="appShell" class="app-shell" hidden>
+    <header class="masthead">
+      <div class="masthead-inner">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">膳</div>
+          <div class="brand-text">
+            <h1>おうちレシピ帳</h1>
+            <p class="brand-subtitle" id="mastheadStats">読み込み中...</p>
+          </div>
+        </div>
+
+        <div class="masthead-actions">
+          <button type="button" class="btn btn-primary" id="btnOpenImport" title="Keepメモを貼り付けて一括取り込み、または新規レシピを追加">
+            ＋ レシピ追加・取り込み
+          </button>
+
+          <button type="button" class="btn" id="btnDinnerGacha" title="条件に合う献立をランダム提案">
+            今日なに作ろう？
+          </button>
+
+          <button type="button" class="btn" id="btnFavToggle" aria-pressed="false">
+            <span id="favToggleIcon">♡</span> お気に入り
+            <span class="btn-count" id="favCountBadge">0</span>
+          </button>
+
+          <button type="button" class="btn" id="btnQuickPush" style="display:none;" title="未保存の編集・追加を暗号化してGitHubへ保存">
+            <span class="dirty-dot"></span> GitHubへ保存
+          </button>
+
+          <button type="button" class="btn" id="btnSyncModal" title="GitHub自動保存の設定とJSONバックアップ">
+            同期・保存
+            <span class="btn-count" id="editsCountBadge" style="display:none">0</span>
+          </button>
+
+          <div class="view-switcher" role="tablist" aria-label="表示切替">
+            <button type="button" class="view-btn is-active" id="viewCardsBtn" data-view="cards" role="tab" aria-selected="true">カード</button>
+            <button type="button" class="view-btn" id="viewListBtn" data-view="list" role="tab" aria-selected="false">一覧</button>
+            <button type="button" class="view-btn" id="viewLogBtn" data-view="log" role="tab" aria-selected="false">献立ログ</button>
+            <button type="button" class="view-btn" id="viewMemoBtn" data-view="memo" role="tab" aria-selected="false">✎ 献立メモ</button>
+          </div>
+
+          <button type="button" class="btn btn-ghost" id="btnLockNow" title="ロック画面に戻る（記憶したパスワードも消去）">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            ロック
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <section class="search-console" id="searchConsole" aria-label="レシピ検索・絞り込み">
+      <div class="console-inner">
+        <div class="search-row">
+          <div class="search-box">
+            <span class="search-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            </span>
+            <input
+              type="search"
+              id="searchInput"
+              placeholder="料理名・材料・クリエイター・メモで検索（例：豚バラ 白菜、麻婆豆腐、なす）"
+              autocomplete="off"
+            >
+            <button type="button" class="search-clear" id="searchClearBtn" aria-label="検索語をクリア">×</button>
+          </div>
+
+          <div class="select-group">
+            <button type="button" class="btn" id="btnFridgeDrawer" aria-expanded="false">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="8" y1="7" x2="8" y2="7.01"/><line x1="8" y1="14" x2="8" y2="17"/></svg>
+              食材から選ぶ
+              <span class="btn-count" id="selectedIngCount" style="display:none">0</span>
+            </button>
+
+            <select class="filter-select" id="seasonSelect" aria-label="季節で絞り込む">
+              <option value="">季節：すべて</option>
+              <option value="春">春</option>
+              <option value="夏">夏</option>
+              <option value="秋">秋</option>
+              <option value="冬">冬</option>
+              <option value="通年">通年</option>
+            </select>
+
+            <select class="filter-select" id="familySelect" aria-label="家族の評価で絞り込む">
+              <option value="">家族の好み：すべて</option>
+              <option value="any_good">家族に好評（◎・◯）</option>
+              <option value="rated">評価あり（★スコア）</option>
+            </select>
+
+            <select class="filter-select" id="sortSelect" aria-label="並び替え">
+              <option value="recent">新しい順</option>
+              <option value="photos">自炊写真・保存写真あり優先</option>
+              <option value="repeat">よく作る順（リピート）</option>
+              <option value="rating">評価が高い順</option>
+              <option value="title">料理名順</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="pill-strip" id="categoryStrip" role="group" aria-label="料理カテゴリ"></div>
+        <div class="pill-strip" id="sourceStrip" role="group" aria-label="SNS・ソース絞り込み"></div>
+        <div class="pill-strip" id="quickIngStrip" role="group" aria-label="よく使う食材"></div>
+
+        <div class="fridge-drawer" id="fridgeDrawer" aria-label="食材一覧から絞り込み">
+          <div class="fridge-header">
+            <div>
+              <h3 class="fridge-title">冷蔵庫の食材から複数選択（AND検索）</h3>
+              <span class="fridge-hint">選んだ食材をすべて含むレシピを絞り込みます</span>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button type="button" class="btn" id="btnClearIngs">食材選択をクリア</button>
+              <button type="button" class="btn btn-ink" id="btnCloseFridge">完了</button>
+            </div>
+          </div>
+          <div class="fridge-groups" id="fridgeGroups"></div>
+        </div>
+      </div>
+    </section>
+
+    <main class="main-wrap">
+      <div class="results-bar" id="resultsBar">
+        <div class="results-count" id="resultsCount"></div>
+        <div class="active-filters" id="activeFilters"></div>
+      </div>
+
+      <div id="contentRoot"></div>
+
+      <div class="load-more-wrap" id="loadMoreWrap" style="display:none;">
+        <button type="button" class="btn btn-ink" id="btnLoadMore">さらに表示する</button>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      おうちレシピ帳 — AES-256-GCM 暗号化保護ページ（変更内容は「同期・保存」から暗号化したまま GitHub へ直接保存できます）
+    </footer>
+  </div>
+
+  <!-- Recipe Detail Modal -->
+  <div class="modal-backdrop" id="detailModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <div class="card-meta-row" id="modalMetaRow"></div>
+          <h2 class="modal-title" id="modalTitle"></h2>
+        </div>
+        <button type="button" class="modal-close" id="modalCloseBtn" aria-label="閉じる">×</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- Keep Paste Import & Quick Add Recipe Modal -->
+  <div class="modal-backdrop" id="importModal" role="dialog" aria-modal="true" aria-labelledby="importTitle">
+    <div class="modal-dialog" style="width:min(760px, 100%);">
+      <div class="modal-header">
+        <div>
+          <div class="card-meta-row"><span class="meta-cat">レシピ取り込み・新規登録</span></div>
+          <h2 class="modal-title" id="importTitle">Keepメモを貼り付けて一括取り込み</h2>
+        </div>
+        <button type="button" class="modal-close" id="importCloseBtn" aria-label="閉じる">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="import-tabs" role="tablist">
+          <button type="button" class="import-tab-btn is-active" id="tabKeepPaste" data-import-tab="paste">Keepメモ貼り付け（一括）</button>
+          <button type="button" class="import-tab-btn" id="tabSingleAdd" data-import-tab="single">1品ずつ追加</button>
+        </div>
+
+        <!-- Pane 1: Keep Paste Bulk Parser -->
+        <div id="importPanePaste" style="display:flex;flex-direction:column;gap:12px;">
+          <p style="margin:0;font-size:0.83rem;color:var(--text-secondary);">
+            Google Keep の献立メモをそのままコピーして貼り付けてください。日付（例: 12/20）・昼/夜・`x`付き材料・Instagram/Threads/X/レシピサイトURLを自動解析してカード化します。
+          </p>
+          <textarea
+            class="import-textarea"
+            id="keepPasteInput"
+            placeholder="例：&#10;12/20&#10;夜&#10;豆腐つくねの巾着煮&#10;x油揚げ、x絹豆腐、x人参、x小松菜、x鶏ひき肉&#10;https://www.instagram.com/reel/..."
+          ></textarea>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.81rem;color:var(--text-secondary);cursor:pointer;">
+              <input type="checkbox" id="chkAlsoAddShopping" style="accent-color:var(--accent-kombu);">
+              未チェックの材料を「献立メモ」の買い物リストにも追加
+            </label>
+            <button type="button" class="btn btn-ink" id="btnParseKeep">メモを解析してプレビュー</button>
+          </div>
+          <div id="keepPreviewSection" hidden style="display:flex;flex-direction:column;gap:10px;">
+            <div style="font-size:0.84rem;font-weight:700;" id="keepPreviewSummary"></div>
+            <div class="import-preview-list" id="keepPreviewList"></div>
+            <div style="display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;">
+              <button type="button" class="btn btn-primary" id="btnCommitImport">選択したレシピを取り込む</button>
+            </div>
+          </div>
+          <p id="importStatusMsg" style="margin:0;font-size:0.83rem;color:var(--accent-kombu);font-weight:600;"></p>
+        </div>
+
+        <!-- Pane 2: Single Recipe Add -->
+        <form id="importPaneSingle" hidden style="display:flex;flex-direction:column;gap:12px;">
+          <div class="form-grid-2">
+            <div class="field-group">
+              <label for="newTitle">料理名（必須）</label>
+              <input class="text-input" id="newTitle" type="text" required placeholder="例：豚バラと白菜のミルフィーユ鍋">
+            </div>
+            <div class="field-group">
+              <label for="newUrl">SNS / レシピURL（任意）</label>
+              <input class="text-input" id="newUrl" type="url" placeholder="https://www.instagram.com/reel/...">
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field-group">
+              <label for="newIngredients">主な材料（読点・スペース区切り）</label>
+              <input class="text-input" id="newIngredients" type="text" placeholder="豚バラ、白菜、しょうが、ポン酢">
+            </div>
+            <div class="field-group">
+              <label for="newCategory">分類</label>
+              <select class="text-input" id="newCategory">
+                <option value="auto">自動判定</option>
+                <option value="主菜・肉料理">主菜・肉料理</option>
+                <option value="魚介・シーフード">魚介・シーフード</option>
+                <option value="副菜・サラダ・おつまみ">副菜・サラダ・おつまみ</option>
+                <option value="ご飯・丼・カレー">ご飯・丼・カレー</option>
+                <option value="麺・パスタ">麺・パスタ</option>
+                <option value="鍋・スープ・汁物">鍋・スープ・汁物</option>
+                <option value="スイーツ・おやつ">スイーツ・おやつ</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field-group">
+              <label for="newDate">作った日（任意）</label>
+              <input class="text-input" id="newDate" type="date">
+            </div>
+            <div class="field-group">
+              <label for="newMeal">時間帯</label>
+              <select class="text-input" id="newMeal">
+                <option value="夜">夜</option>
+                <option value="昼">昼</option>
+                <option value="朝">朝</option>
+                <option value="">指定なし</option>
+              </select>
+            </div>
+          </div>
+          <div class="field-group">
+            <label for="newMemo">マイレシピ・メモ（分量・作り方・コツなど）</label>
+            <textarea class="import-textarea" id="newMemo" style="min-height:90px;" placeholder="自由に記入..."></textarea>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button type="submit" class="btn btn-primary">レシピ帳に追加する</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Dinner Suggestion (Gacha) Modal -->
+  <div class="modal-backdrop" id="gachaModal" role="dialog" aria-modal="true" aria-labelledby="gachaTitle">
+    <div class="modal-dialog" style="width:min(780px, 100%);">
+      <div class="modal-header">
+        <div>
+          <div class="card-meta-row"><span class="meta-cat">今日の献立アイデア</span><span id="gachaScopeNote"></span></div>
+          <h2 class="modal-title" id="gachaTitle">主菜・副菜・汁物/ご飯の組み合わせ</h2>
+        </div>
+        <button type="button" class="modal-close" id="gachaCloseBtn" aria-label="閉じる">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="gacha-grid" id="gachaGrid"></div>
+        <div style="display:flex;justify-content:center;gap:10px;margin-top:6px;">
+          <button type="button" class="btn btn-primary" id="btnRerollGacha">別の献立を引き直す</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cloud GitHub Sync & JSON Backup Modal -->
+  <div class="modal-backdrop" id="syncModal" role="dialog" aria-modal="true" aria-labelledby="syncTitle">
+    <div class="modal-dialog" style="width:min(620px, 100%);">
+      <div class="modal-header">
+        <div>
+          <div class="card-meta-row"><span class="meta-cat">クラウド同期・バックアップ</span></div>
+          <h2 class="modal-title" id="syncTitle">GitHub 自動暗号化保存 &amp; データ管理</h2>
+        </div>
+        <button type="button" class="modal-close" id="syncCloseBtn" aria-label="閉じる">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="sync-stat-grid" id="syncStatsGrid"></div>
+
+        <!-- GitHub Direct Encrypted Commit Section -->
+        <div class="gh-sync-box" id="ghSyncSection">
+          <h4>☁ GitHub へ直接暗号化保存（スマホ・PC 端末間同期）</h4>
+          <p class="gh-help">
+            Fine-grained Personal Access Token（対象リポジトリのみ・<code>Contents: Read and write</code>）を一度このブラウザに登録すると、追加したレシピ・マイレシピメモ・家族の好み・献立メモ・写真アップロードをブラウザ内で <strong>AES-256-GCM 再暗号化</strong> して直接 GitHub へ保存できます。
+          </p>
+          <div class="form-grid-2">
+            <div class="field-group">
+              <label for="ghOwnerInput">GitHub ユーザー名</label>
+              <input class="text-input" id="ghOwnerInput" type="text" placeholder="例: your-id">
+            </div>
+            <div class="field-group">
+              <label for="ghRepoInput">リポジトリ名</label>
+              <input class="text-input" id="ghRepoInput" type="text" placeholder="例: my-recipes">
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field-group">
+              <label for="ghBranchInput">ブランチ</label>
+              <input class="text-input" id="ghBranchInput" type="text" value="main">
+            </div>
+            <div class="field-group">
+              <label for="ghTokenInput">GitHub Token（このブラウザのみ保存）</label>
+              <input class="text-input" id="ghTokenInput" type="password" autocomplete="off" placeholder="github_pat_...">
+            </div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+            <button type="button" class="btn btn-primary" id="btnPushToGitHub">暗号化して GitHub へ保存</button>
+            <button type="button" class="btn" id="btnSaveGhConfig">設定のみ保存</button>
+            <button type="button" class="btn btn-ghost" id="btnClearGhToken" style="font-size:0.78rem;">トークン消去</button>
+          </div>
+          <p id="ghSyncStatus" style="margin:0;font-size:0.82rem;font-weight:600;"></p>
+        </div>
+
+        <!-- Local JSON Backup Fallback -->
+        <div class="gh-sync-box">
+          <h4>📦 JSON バックアップ / 復元（オフライン移行用）</h4>
+          <div style="display:flex;flex-wrap:wrap;gap:10px;">
+            <button type="button" class="btn" id="btnExportEdits">編集データをJSONで保存</button>
+            <label class="btn" style="cursor:pointer;">
+              JSONを読み込んで統合
+              <input type="file" id="importEditsFile" accept="application/json,.json" hidden>
+            </label>
+          </div>
+          <p id="syncStatusMsg" style="margin:0;font-size:0.82rem;color:var(--accent-kombu);font-weight:600;"></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Fullscreen Photo Lightbox -->
+  <div class="lightbox" id="photoLightbox" role="dialog" aria-label="写真拡大表示">
+    <img id="lightboxImg" src="" alt="拡大写真">
+  </div>
+
+  <script src="./keep_sync.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

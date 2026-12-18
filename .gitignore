@@ -1,0 +1,10 @@
+# Never commit unencrypted personal data or credentials
+data/recipes.json
+data/recipes.js
+assets/keep/
+.env
+.env.*
+*.zip
+.DS_Store
+Thumbs.db
+__pycache__/
