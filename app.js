@@ -18,12 +18,71 @@
   const LS_HIDDEN_COOKED = 'ouchi_recipe_hidden_cooked_v1';
   const LS_ADDED_RECIPES = 'ouchi_recipe_added_v1';
   const LS_MERGED_DATES = 'ouchi_recipe_merged_dates_v1';
+  const LS_PATCHES = 'ouchi_recipe_patches_v1';
+  const LS_DELETED = 'ouchi_recipe_deleted_v1';
   const LS_MEAL_WS = 'ouchi_recipe_meal_ws_v1';
   const LS_GH_CFG = 'ouchi_recipe_gh_cfg_v1';
   const LS_DIRTY = 'ouchi_recipe_dirty_v1';
   const LS_REMEMBER_PW = 'ouchi_recipe_pass_v1';
 
   const VOTE_CYCLE = ['', '◎', '◯', '△', '×'];
+
+  const CATEGORY_OPTIONS = [
+    '主菜・肉料理',
+    '魚介・シーフード',
+    '副菜・サラダ・おつまみ',
+    'ご飯・丼・カレー',
+    '麺・パスタ',
+    '鍋・スープ・汁物',
+    'スイーツ・おやつ',
+  ];
+
+  const SEASON_OPTIONS = ['', '通年', '春', '夏', '秋', '冬', '春・夏', '夏・秋', '秋・冬', '冬・春'];
+
+  const PLATFORM_OPTIONS = [
+    ['instagram', 'Instagram'],
+    ['threads', 'Threads'],
+    ['x', 'X (Twitter)'],
+    ['youtube', 'YouTube'],
+    ['tiktok', 'TikTok'],
+    ['recipe_site', 'レシピサイト'],
+    ['sheet', 'レシピ集シート'],
+    ['photo', '写真メモ'],
+    ['memo', 'メモ・マイレシピ'],
+  ];
+
+  const SOURCE_TYPE_OPTIONS = [
+    ['daily_meal', '日々の献立メモ'],
+    ['saved_recipe', '保存レシピ'],
+    ['photo_memo', '写真・手書きメモ'],
+    ['sheet_repertoire', 'レシピ集シート'],
+  ];
+
+  const SOURCE_TAG_OPTIONS = [
+    ['keep_daily', 'Keep献立メモ'],
+    ['keep_saved', 'Keep保存メモ'],
+    ['keep_photo', 'Keep写真メモ'],
+    ['sheet', 'レシピ集シート'],
+    ['keep_paste', 'Keep貼り付け'],
+    ['web_add', 'Web追加'],
+  ];
+
+  const DEFAULT_GENRES = [
+    '家庭料理', '和食', '中華料理', '韓国料理', 'イタリアン', 'フランス料理',
+    'タイ料理', '台湾料理', 'インド料理', 'メキシカン', '鍋料理', 'エスニック',
+    '洋食', 'シンガポール料理', 'ハワイ料理', 'トルコ料理', 'ポルトガル料理',
+    'ジャマイカ料理', 'ロシア料理',
+  ];
+
+  const PATCH_FIELDS = [
+    'title', 'auto_titled', 'url', 'extra_urls', 'original_url',
+    'platform', 'site_label', 'creator', 'category', 'cuisine_genre',
+    'season', 'rating', 'ingredients', 'raw_ingredients',
+    'ingredients_detail', 'steps', 'user_memo', 'sns_caption',
+    'source_type', 'sources', 'has_sheet_data', 'cooked_dates',
+    'created_date', 'sort_date', 'cook_count', 'dish_photo',
+    'cooked_photos', 'keep_photos', 'youtube_id', 'instagram_embed',
+  ];
 
   const loadJson = (key, fallback) => {
     try {
@@ -52,8 +111,14 @@
   let hiddenCooked = loadJson(LS_HIDDEN_COOKED, {});
   let addedRecipes = loadJson(LS_ADDED_RECIPES, []);
   let mergedDatesMap = loadJson(LS_MERGED_DATES, {});
+  let customPatches = loadJson(LS_PATCHES, {});
+  let deletedIds = new Set(loadJson(LS_DELETED, []));
   let mealWorkspace = loadJson(LS_MEAL_WS, null) || { shopping: [], plan: [], scratchpad: '' };
   let isDirty = Boolean(loadJson(LS_DIRTY, false));
+  let activeModalRecipeId = null;
+  let activeModalMode = 'view';
+  let activeEditDirty = false;
+  let toastTimer = null;
 
   let ghConfig = Object.assign({ owner: '', repo: '', branch: 'main', token: '' }, loadJson(LS_GH_CFG, {}));
   if (!ghConfig.owner || !ghConfig.repo) {
@@ -123,6 +188,7 @@
     modalMetaRow: document.getElementById('modalMetaRow'),
     modalTitle: document.getElementById('modalTitle'),
     modalBody: document.getElementById('modalBody'),
+    modalEditToggleBtn: document.getElementById('modalEditToggleBtn'),
     modalCloseBtn: document.getElementById('modalCloseBtn'),
 
     importModal: document.getElementById('importModal'),
@@ -171,6 +237,7 @@
 
     photoLightbox: document.getElementById('photoLightbox'),
     lightboxImg: document.getElementById('lightboxImg'),
+    saveToast: document.getElementById('saveToast'),
   };
 
   // ---------- Web Crypto AES-256-GCM Unlock & Photo Decryption ----------
@@ -323,6 +390,9 @@
     createdBlobUrls = [];
     el.contentRoot.innerHTML = '';
     el.mastheadStats.textContent = '';
+    activeModalRecipeId = null;
+    activeModalMode = 'view';
+    activeEditDirty = false;
     [el.detailModal, el.importModal, el.gachaModal, el.syncModal, el.photoLightbox].forEach((m) => m && m.classList.remove('is-open'));
     document.body.style.overflow = '';
     el.appShell.hidden = true;
@@ -344,6 +414,8 @@
   function updateSyncIndicators() {
     const editCount = Object.keys(customNotes).length
       + Object.keys(customFamily).length
+      + Object.keys(customPatches).length
+      + deletedIds.size
       + addedRecipes.length
       + pendingPhotoUploads.length
       + Object.keys(customCovers).length
@@ -400,26 +472,37 @@
 
   function buildUnifiedPayloadForSync() {
     // Bake all edits cleanly into recipe copies so any device gets the exact latest truth
-    const bakedRecipes = RECIPES.map((r) => {
-      const copy = Object.assign({}, r);
-      copy.family = getEffectiveFamily(r);
-      if (Object.prototype.hasOwnProperty.call(customNotes, r.id)) {
-        copy.user_memo = customNotes[r.id];
-        copy.ingredients_detail = '';
-        copy.steps = '';
-      }
-      if (SYNC) SYNC.rebuildSearchIndex(copy);
-      return copy;
-    });
+    const bakedRecipes = RECIPES
+      .filter((r) => !deletedIds.has(r.id))
+      .map((r) => {
+        const copy = Object.assign({}, r);
+        copy.family = getEffectiveFamily(r);
+        if (Object.prototype.hasOwnProperty.call(customNotes, r.id)) {
+          copy.user_memo = customNotes[r.id];
+          copy.ingredients_detail = '';
+          copy.steps = '';
+        }
+        if (SYNC) SYNC.rebuildSearchIndex(copy);
+        return copy;
+      });
+
+    const cleanCovers = {};
+    for (const [k, v] of Object.entries(customCovers)) {
+      if (!deletedIds.has(k)) cleanCovers[k] = v;
+    }
+    const cleanHidden = {};
+    for (const [k, v] of Object.entries(hiddenCooked)) {
+      if (!deletedIds.has(k)) cleanHidden[k] = v;
+    }
 
     recomputeMetaStats();
     return {
       meta: Object.assign({}, META, { updated_at: new Date().toISOString() }),
       recipes: bakedRecipes,
       user_state: {
-        favs: Array.from(favSet),
-        covers: customCovers,
-        hiddenCooked: hiddenCooked,
+        favs: Array.from(favSet).filter((id) => !deletedIds.has(id)),
+        covers: cleanCovers,
+        hiddenCooked: cleanHidden,
         mealWorkspace: mealWorkspace,
       },
     };
@@ -479,10 +562,14 @@
       RECIPES = unifiedPayload.recipes;
       customNotes = {};
       customFamily = {};
+      customPatches = {};
+      deletedIds = new Set();
       addedRecipes = [];
       mergedDatesMap = {};
       saveJson(LS_NOTES, customNotes);
       saveJson(LS_FAMILY, customFamily);
+      saveJson(LS_PATCHES, customPatches);
+      saveJson(LS_DELETED, []);
       saveJson(LS_ADDED_RECIPES, addedRecipes);
       saveJson(LS_MERGED_DATES, mergedDatesMap);
       isDirty = false;
@@ -525,6 +612,28 @@
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
+  function safeHttpUrl(u) {
+    const s = String(u || '').trim();
+    return /^https?:\/\//i.test(s) ? s : '';
+  }
+
+  function showToast(msg) {
+    if (!el.saveToast) return;
+    el.saveToast.textContent = msg;
+    el.saveToast.hidden = false;
+    clearTimeout(toastTimer);
+    requestAnimationFrame(() => {
+      if (el.saveToast) el.saveToast.classList.add('is-visible');
+    });
+    toastTimer = setTimeout(() => {
+      if (!el.saveToast) return;
+      el.saveToast.classList.remove('is-visible');
+      toastTimer = setTimeout(() => {
+        if (el.saveToast) el.saveToast.hidden = true;
+      }, 200);
+    }, 2400);
+  }
+
   const kataToHira = (str) =>
     str.replace(/[\u30A1-\u30F6]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0x60));
 
@@ -557,6 +666,131 @@
 
   function hasCustomNote(r) {
     return Object.prototype.hasOwnProperty.call(customNotes, r.id);
+  }
+
+  function isRecipeEdited(r) {
+    return hasCustomNote(r) || Boolean(customFamily[r.id]) || Boolean(customPatches[r.id]);
+  }
+
+  function ensureIngredientInGroups(ing) {
+    if (!ing) return;
+    if (!Array.isArray(META.ingredient_groups)) META.ingredient_groups = [];
+    for (const g of META.ingredient_groups) {
+      if ((g.items || []).some((it) => it.name === ing)) return;
+    }
+    let fallback = META.ingredient_groups.find((g) => g.group && g.group.includes('その他'))
+      || META.ingredient_groups[META.ingredient_groups.length - 1];
+    if (!fallback) {
+      fallback = { group: 'その他', items: [] };
+      META.ingredient_groups.push(fallback);
+    }
+    fallback.items.push({ name: ing, count: 0 });
+  }
+
+  function getAllKnownIngredients() {
+    const set = new Set();
+    for (const g of (META.ingredient_groups || [])) {
+      for (const it of (g.items || [])) {
+        if (it.name) set.add(it.name);
+      }
+    }
+    for (const r of RECIPES) {
+      for (const ing of (r.ingredients || [])) {
+        if (ing) set.add(ing);
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'ja'));
+  }
+
+  function getAllKnownGenres() {
+    const set = new Set(DEFAULT_GENRES);
+    for (const r of RECIPES) {
+      if (r.cuisine_genre) set.add(r.cuisine_genre);
+    }
+    return Array.from(set);
+  }
+
+  function applyPatchToRecipe(target, patch) {
+    if (!target || !patch || typeof patch !== 'object') return;
+    for (const key of PATCH_FIELDS) {
+      if (Object.prototype.hasOwnProperty.call(patch, key)) {
+        const val = patch[key];
+        if (Array.isArray(val)) {
+          target[key] = val.map((item) => (item && typeof item === 'object' ? Object.assign({}, item) : item));
+        } else {
+          target[key] = val;
+        }
+      }
+    }
+    if (Array.isArray(target.cooked_dates)) {
+      target.cook_count = target.cooked_dates.length;
+    }
+    for (const ing of (target.ingredients || [])) {
+      ensureIngredientInGroups(ing);
+    }
+    if (SYNC) SYNC.rebuildSearchIndex(target);
+  }
+
+  function deleteRecipeById(id) {
+    const idx = RECIPES.findIndex((x) => x.id === id);
+    if (idx < 0) return false;
+    const r = RECIPES[idx];
+    const ok = confirm(`「${r.title}」を削除しますか？\n\n※ この操作は元に戻せません。公開サイトへ反映するには上部の「GitHubへ保存」を押してください。`);
+    if (!ok) return false;
+
+    const wasUnsyncedAdded = addedRecipes.some((x) => x.id === id);
+    RECIPES.splice(idx, 1);
+
+    if (wasUnsyncedAdded) {
+      addedRecipes = addedRecipes.filter((x) => x.id !== id);
+      saveJson(LS_ADDED_RECIPES, addedRecipes);
+    } else {
+      deletedIds.add(id);
+      saveJson(LS_DELETED, Array.from(deletedIds));
+    }
+
+    if (favSet.delete(id)) saveJson(LS_FAVS, Array.from(favSet));
+    if (Object.prototype.hasOwnProperty.call(customNotes, id)) {
+      delete customNotes[id];
+      saveJson(LS_NOTES, customNotes);
+    }
+    if (Object.prototype.hasOwnProperty.call(customFamily, id)) {
+      delete customFamily[id];
+      saveJson(LS_FAMILY, customFamily);
+    }
+    if (Object.prototype.hasOwnProperty.call(customCovers, id)) {
+      delete customCovers[id];
+      saveJson(LS_COVERS, customCovers);
+    }
+    if (Object.prototype.hasOwnProperty.call(hiddenCooked, id)) {
+      delete hiddenCooked[id];
+      saveJson(LS_HIDDEN_COOKED, hiddenCooked);
+    }
+    if (Object.prototype.hasOwnProperty.call(customPatches, id)) {
+      delete customPatches[id];
+      saveJson(LS_PATCHES, customPatches);
+    }
+    if (Object.prototype.hasOwnProperty.call(mergedDatesMap, id)) {
+      delete mergedDatesMap[id];
+      saveJson(LS_MERGED_DATES, mergedDatesMap);
+    }
+
+    let planChanged = false;
+    for (const item of (mealWorkspace.plan || [])) {
+      if (item.recipeId === id) {
+        item.recipeId = null;
+        planChanged = true;
+      }
+    }
+    if (planChanged) saveJson(LS_MEAL_WS, mealWorkspace);
+
+    markDirty();
+    initMasthead();
+    refreshAll(false);
+    activeEditDirty = false;
+    closeModal(el.detailModal, true);
+    showToast(`「${r.title}」を削除しました`);
+    return true;
   }
 
   function getVisibleCookedPhotos(r) {
@@ -821,7 +1055,7 @@
         if (sf === 'sheet' && !r.has_sheet_data) return false;
         if (sf === 'keep_photo' && !(r.keep_photos && r.keep_photos.length > 0)) return false;
         if (sf === 'repeat' && (r.cook_count || 0) < 2) return false;
-        if (sf === 'edited' && !hasCustomNote(r) && !customFamily[r.id]) return false;
+        if (sf === 'edited' && !isRecipeEdited(r)) return false;
         if (['instagram', 'threads', 'x', 'youtube', 'recipe_site'].includes(sf) && r.platform !== sf) return false;
       }
 
@@ -941,7 +1175,7 @@
 
   function renderSourceStrip() {
     const st = META.stats || {};
-    const editedCnt = RECIPES.filter((r) => hasCustomNote(r) || Boolean(customFamily[r.id])).length;
+    const editedCnt = RECIPES.filter((r) => isRecipeEdited(r)).length;
     const items = [
       ['all', 'すべて', RECIPES.length, false],
       ['cooked_photo', '🍳 自炊写真あり', st.with_cooked_photos || 0, true],
@@ -1073,8 +1307,9 @@
     `).join('') + (ings.length > maxIngs ? `<span class="ing-more">+${ings.length - maxIngs}</span>` : '');
 
     const recipeText = getEffectiveRecipeText(r);
-    const linkAction = r.url
-      ? `<a class="card-link-btn" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.site_label)}で開く ↗</a>`
+    const cardHref = safeHttpUrl(r.url);
+    const linkAction = cardHref
+      ? `<a class="card-link-btn" href="${esc(cardHref)}" target="_blank" rel="noopener noreferrer">${esc(r.site_label)}で開く ↗</a>`
       : `<button type="button" class="card-link-btn" data-open-id="${esc(r.id)}">${img.count > 0 ? '写真・詳細を見る' : '詳細を見る'}</button>`;
 
     const encAttr = img.encSrc ? `data-enc-src="${esc(img.encSrc)}" class="is-decrypting"` : '';
@@ -1130,7 +1365,10 @@
         </div>
         <div class="card-footer">
           ${linkAction}
-          <button type="button" class="card-detail-btn" data-open-id="${esc(r.id)}">詳細</button>
+          <div class="card-footer-actions">
+            <button type="button" class="card-detail-btn" data-edit-full-id="${esc(r.id)}" title="このレシピの全項目を編集">✎ 修正</button>
+            <button type="button" class="card-detail-btn" data-open-id="${esc(r.id)}">詳細</button>
+          </div>
         </div>
       </article>
     `;
@@ -1160,7 +1398,8 @@
         </div>
         <div class="list-ings">${ings}</div>
         <div style="display:flex;align-items:center;gap:6px;">
-          ${r.url ? `<a class="card-link-btn" style="max-width:none" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.site_label)} ↗</a>` : ''}
+          ${safeHttpUrl(r.url) ? `<a class="card-link-btn" style="max-width:none" href="${esc(safeHttpUrl(r.url))}" target="_blank" rel="noopener noreferrer">${esc(r.site_label)} ↗</a>` : ''}
+          <button type="button" class="card-detail-btn" data-edit-full-id="${esc(r.id)}" title="このレシピの全項目を編集">✎ 修正</button>
           <button type="button" class="card-detail-btn" data-open-id="${esc(r.id)}">詳細</button>
         </div>
         <button type="button" class="btn btn-ghost" style="padding:4px 8px;color:${isFav ? 'hsl(6,76%,50%)' : 'var(--text-muted)'}" data-fav-id="${esc(r.id)}" aria-label="お気に入り">${isFav ? '♥' : '♡'}</button>
@@ -1720,10 +1959,24 @@
     el.importStatusMsg.textContent = `${count} 件のレシピを取り込みました ✓${shopAdded ? `（買い物リストにも ${shopAdded} 件追加）` : ''} — 上部の「GitHubへ保存」で全端末に反映できます。`;
   }
 
-  // ---------- Recipe Detail Modal (with Encrypted Photo Upload!) ----------
-  function openRecipeModal(id) {
+  // ---------- Recipe Detail Modal (View + Full-Field Edit + Encrypted Photo Upload) ----------
+  function openRecipeModal(id, startInEditMode = false) {
     const r = RECIPES.find((x) => x.id === id);
     if (!r) return;
+
+    if (startInEditMode) {
+      openRecipeEditMode(id);
+      return;
+    }
+
+    activeModalRecipeId = r.id;
+    activeModalMode = 'view';
+    activeEditDirty = false;
+    if (el.modalEditToggleBtn) {
+      el.modalEditToggleBtn.textContent = '✎ 全項目を編集';
+      el.modalEditToggleBtn.classList.remove('is-active');
+      el.modalEditToggleBtn.setAttribute('aria-pressed', 'false');
+    }
 
     const img = getCardImage(r);
     const gallery = getAllGalleryPhotos(r);
@@ -1768,7 +2021,17 @@
       : '';
 
     const extraLinksHtml = (r.extra_urls && r.extra_urls.length)
-      ? r.extra_urls.map((u, idx) => `<a class="btn" href="${esc(u)}" target="_blank" rel="noopener noreferrer">関連リンク ${idx + 2} ↗</a>`).join('')
+      ? r.extra_urls
+          .map((u, idx) => ({ href: safeHttpUrl(u), idx }))
+          .filter((x) => x.href)
+          .map((x) => `<a class="btn" href="${esc(x.href)}" target="_blank" rel="noopener noreferrer">関連リンク ${x.idx + 2} ↗</a>`)
+          .join('')
+      : '';
+
+    const mainHref = safeHttpUrl(r.url);
+    const origHref = (r.original_url && r.original_url !== r.url) ? safeHttpUrl(r.original_url) : '';
+    const origUrlHtml = (r.original_url && r.original_url !== r.url)
+      ? `<div class="orig-url-note">元のリンク: ${origHref ? `<a href="${esc(origHref)}" target="_blank" rel="noopener noreferrer">${esc(r.original_url)}</a>` : esc(r.original_url)}</div>`
       : '';
 
     const embedTriggerHtml = r.youtube_id
@@ -1803,10 +2066,11 @@
           </div>
 
           <div class="sns-cta-row">
-            ${r.url ? `<a class="btn btn-primary" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.site_label)}で元のレシピを開く ↗</a>` : ''}
+            ${mainHref ? `<a class="btn btn-primary" href="${esc(mainHref)}" target="_blank" rel="noopener noreferrer">${esc(r.site_label)}で元のレシピを開く ↗</a>` : ''}
             ${extraLinksHtml}
             <button type="button" class="btn ${isFav ? 'is-active' : ''}" id="modalFavBtn">${isFav ? '♥ お気に入り済み' : '♡ お気に入りに追加'}</button>
           </div>
+          ${origUrlHtml}
           ${embedTriggerHtml ? `<div class="sns-cta-row">${embedTriggerHtml}</div>` : ''}
           <div id="modalEmbedHost"></div>
 
@@ -1851,7 +2115,7 @@
       photoMetaEl.innerHTML = `
         <span>${g.origin === 'cooked' ? `🍳 自炊写真（${esc(g.taken)} ${esc(g.meal)}）` : '📷 保存写真'}</span>
         <div class="modal-photo-actions">
-          ${g.gphotos_url ? `<a class="btn btn-xs" href="${esc(g.gphotos_url)}" target="_blank" rel="noopener noreferrer">Google Photos ↗</a>` : ''}
+          ${safeHttpUrl(g.gphotos_url) ? `<a class="btn btn-xs" href="${esc(safeHttpUrl(g.gphotos_url))}" target="_blank" rel="noopener noreferrer">Google Photos ↗</a>` : ''}
           ${gallery.length > 1 ? `<button type="button" class="btn btn-xs ${isPinned ? 'is-active' : ''}" id="btnPinCover">${isPinned ? '★ カバー設定中' : '☆ カバーにする'}</button>` : ''}
           ${g.origin === 'cooked' ? `<button type="button" class="btn btn-xs" id="btnHideCookedPhoto" title="別料理の写真だった場合に外せます">写真を外す</button>` : ''}
         </div>`;
@@ -1980,8 +2244,8 @@
         if (embedHost.innerHTML) { embedHost.innerHTML = ''; return; }
         if (r.youtube_id) {
           embedHost.innerHTML = `<div class="embed-box"><iframe class="embed-youtube" src="https://www.youtube.com/embed/${encodeURIComponent(r.youtube_id)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></div>`;
-        } else if (r.instagram_embed) {
-          embedHost.innerHTML = `<div class="embed-box"><iframe class="embed-instagram" src="${esc(r.instagram_embed)}" allowtransparency="true" frameborder="0" scrolling="yes"></iframe></div><p style="margin:6px 0 0;font-size:0.74rem;color:var(--text-muted);">※ブラウザのプライバシー設定により表示されない場合は上の「Instagramで開く」からご覧ください。</p>`;
+        } else if (safeHttpUrl(r.instagram_embed)) {
+          embedHost.innerHTML = `<div class="embed-box"><iframe class="embed-instagram" src="${esc(safeHttpUrl(r.instagram_embed))}" allowtransparency="true" frameborder="0" scrolling="yes"></iframe></div><p style="margin:6px 0 0;font-size:0.74rem;color:var(--text-muted);">※ブラウザのプライバシー設定により表示されない場合は上の「Instagramで開く」からご覧ください。</p>`;
         }
       });
     }
@@ -1995,16 +2259,896 @@
       });
     }
 
+    el.modalBody.scrollTop = 0;
     el.detailModal.classList.add('is-open');
     document.body.style.overflow = 'hidden';
   }
 
-  function closeModal(modalEl) {
+  function deriveUrlFields(rawUrl) {
+    const canon = (SYNC && rawUrl) ? SYNC.canonicalizeUrl(rawUrl) : String(rawUrl || '').trim();
+    if (!canon || !SYNC) {
+      return { platform: 'memo', site_label: 'マイレシピ', youtube_id: '', instagram_embed: '' };
+    }
+    return {
+      platform: SYNC.getPlatform(canon),
+      site_label: SYNC.getSiteLabel(canon),
+      youtube_id: SYNC.getYoutubeId(canon) || '',
+      instagram_embed: SYNC.getInstagramEmbed(canon) || '',
+    };
+  }
+
+  function openRecipeEditMode(id) {
+    const r = RECIPES.find((x) => x.id === id);
+    if (!r) return;
+
+    activeModalRecipeId = r.id;
+    activeModalMode = 'edit';
+    activeEditDirty = false;
+    if (el.modalEditToggleBtn) {
+      el.modalEditToggleBtn.textContent = '← 閲覧に戻る';
+      el.modalEditToggleBtn.classList.add('is-active');
+      el.modalEditToggleBtn.setAttribute('aria-pressed', 'true');
+    }
+
+    el.modalMetaRow.innerHTML = `
+      <span class="meta-cat">✎ 全項目編集モード</span>
+      ${r.auto_titled ? '<span class="meta-pill">自動生成タイトル</span>' : ''}
+      <span class="meta-pill" style="font-family:var(--font-mono);">${esc(r.id)}</span>
+    `;
+    el.modalTitle.textContent = r.title || 'レシピを編集';
+
+    const markFormDirty = () => { activeEditDirty = true; };
+
+    let draftIngredients = (r.ingredients || []).slice();
+    const draftDates = (r.cooked_dates || []).map((cd) => ({ date: cd.date || '', meal: cd.meal || '' }));
+    const draftCookedPhotos = (r.cooked_photos || []).map((cp) => ({
+      path: cp.path || '',
+      taken: cp.taken || '',
+      meal: cp.meal || '',
+      gphotos_url: cp.gphotos_url || '',
+    }));
+    const draftKeepPhotos = (r.keep_photos || []).slice();
+    let draftCover = customCovers[r.id] || '';
+    const draftHidden = new Set(hiddenCooked[r.id] || []);
+    let draftDishPhoto = r.dish_photo || 'assets/dishes/salad_side.jpg';
+    const draftPendingUploads = [];
+
+    const hadInlineNote = hasCustomNote(r);
+    const hadStructuredText = Boolean((r.ingredients_detail || '').trim() || (r.steps || '').trim());
+    const initDetail = hadInlineNote ? '' : (r.ingredients_detail || '');
+    const initSteps = hadInlineNote ? '' : (r.steps || '');
+    const initMemo = hadInlineNote ? customNotes[r.id] : (r.user_memo || '');
+    const origSortDate = r.sort_date || '';
+
+    const catOpts = CATEGORY_OPTIONS.slice();
+    if (r.category && !catOpts.includes(r.category)) catOpts.push(r.category);
+    const seasonOpts = SEASON_OPTIONS.slice();
+    if (r.season && !seasonOpts.includes(r.season)) seasonOpts.push(r.season);
+    const platOpts = PLATFORM_OPTIONS.slice();
+    if (r.platform && !platOpts.some(([v]) => v === r.platform)) platOpts.push([r.platform, r.platform]);
+    const srcTypeOpts = SOURCE_TYPE_OPTIONS.slice();
+    if (r.source_type && !srcTypeOpts.some(([v]) => v === r.source_type)) srcTypeOpts.push([r.source_type, r.source_type]);
+
+    const ratingVals = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+    const hasRating = r.rating !== null && r.rating !== undefined && r.rating !== '';
+    const ratingStr = hasRating ? String(r.rating) : '';
+    const extraRatingOpt = (hasRating && !ratingVals.includes(Number(r.rating)))
+      ? `<option value="${esc(ratingStr)}" selected>★ ${esc(ratingStr)} / 10</option>`
+      : '';
+
+    const knownGenres = getAllKnownGenres();
+    const knownIngs = getAllKnownIngredients();
+    const knownSourceTags = new Set(SOURCE_TAG_OPTIONS.map(([v]) => v));
+    const currentSources = new Set(r.sources || []);
+    const preservedUnknownSources = (r.sources || []).filter((s) => s && !knownSourceTags.has(s));
+
+    const dishOptions = (SYNC && SYNC.DISH_PHOTO_OPTIONS) ? SYNC.DISH_PHOTO_OPTIONS : [];
+    const origUrlHref = safeHttpUrl(r.original_url);
+
+    el.modalBody.innerHTML = `
+      <form class="edit-form" id="recipeEditForm" novalidate>
+        <!-- 1. 基本情報 -->
+        <section class="edit-section">
+          <div class="edit-section-head">
+            <h4>1. 基本情報</h4>
+            ${r.auto_titled ? '<span class="edit-hint">※ 取り込み時に自動設定されたタイトルです</span>' : ''}
+          </div>
+          <div class="field-group">
+            <label for="editTitle">料理名（必須）</label>
+            <input class="text-input" id="editTitle" type="text" required value="${esc(r.title || '')}" placeholder="例：豚バラと白菜のミルフィーユ鍋">
+          </div>
+          <div class="edit-grid-3">
+            <div class="field-group">
+              <label for="editCategory">分類（カテゴリ）</label>
+              <select class="text-input" id="editCategory">
+                ${catOpts.map((c) => `<option value="${esc(c)}" ${r.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field-group">
+              <label for="editGenre">料理ジャンル（自由入力可）</label>
+              <input class="text-input" id="editGenre" type="text" list="editGenreDatalist" value="${esc(r.cuisine_genre || '')}" placeholder="例：韓国料理、家庭料理">
+              <datalist id="editGenreDatalist">
+                ${knownGenres.map((g) => `<option value="${esc(g)}"></option>`).join('')}
+              </datalist>
+            </div>
+            <div class="field-group">
+              <label for="editSeason">季節</label>
+              <select class="text-input" id="editSeason">
+                ${seasonOpts.map((s) => `<option value="${esc(s)}" ${(r.season || '') === s ? 'selected' : ''}>${s ? esc(s) : '未設定'}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+          <div class="edit-grid-3">
+            <div class="field-group">
+              <label for="editRating">評価（★スコア）</label>
+              <select class="text-input" id="editRating">
+                <option value="" ${!hasRating ? 'selected' : ''}>未評価</option>
+                ${extraRatingOpt}
+                ${ratingVals.map((n) => `<option value="${n}" ${ratingStr === String(n) ? 'selected' : ''}>★ ${n} / 10</option>`).join('')}
+              </select>
+            </div>
+            <div class="field-group">
+              <label for="editSourceType">レシピ種別</label>
+              <select class="text-input" id="editSourceType">
+                ${srcTypeOpts.map(([v, label]) => `<option value="${esc(v)}" ${r.source_type === v ? 'selected' : ''}>${esc(label)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field-group">
+              <label for="editCreatedDate">登録日（作成日）</label>
+              <input class="text-input" id="editCreatedDate" type="date" value="${esc(r.created_date || '')}">
+            </div>
+          </div>
+          <div class="edit-checkbox-row">
+            <label class="edit-checkbox-label">
+              <input type="checkbox" id="editHasSheetData" ${r.has_sheet_data ? 'checked' : ''}>
+              <span>レシピ集シート統合バッジを表示する</span>
+            </label>
+          </div>
+        </section>
+
+        <!-- 2. リンク・出典 -->
+        <section class="edit-section">
+          <div class="edit-section-head">
+            <h4>2. リンク・出典</h4>
+          </div>
+          <div class="field-group">
+            <label for="editUrl">メイン URL（SNS / レシピサイト）</label>
+            <div class="edit-input-row">
+              <input class="text-input" id="editUrl" type="url" value="${esc(r.url || '')}" placeholder="https://www.instagram.com/reel/...">
+              <button type="button" class="btn btn-xs" id="btnAutoDetectUrl" title="URLからプラットフォーム・サイト名・動画埋め込みを自動反映">URLから自動反映</button>
+            </div>
+          </div>
+          <div class="field-group">
+            <label for="editOriginalUrl">元の URL（短縮リンク・展開前など）</label>
+            <div class="edit-input-row">
+              <input class="text-input" id="editOriginalUrl" type="url" value="${esc(r.original_url || '')}" placeholder="https://share.google/...">
+              <a class="btn btn-xs" id="editOrigOpenLink" href="${esc(origUrlHref || '#')}" target="_blank" rel="noopener noreferrer" ${origUrlHref ? '' : 'hidden'}>開く ↗</a>
+              <button type="button" class="btn btn-xs" id="btnRestoreOrigUrl" ${(r.original_url || '').trim() ? '' : 'hidden'}>メインURLに戻す</button>
+            </div>
+            ${r.original_url && r.original_url !== r.url ? '<p class="edit-hint">※ 別の記事に誤って展開されている場合は「開く」で確認し、「メインURLに戻す」で差し替えられます。</p>' : ''}
+          </div>
+          <div class="edit-grid-3">
+            <div class="field-group">
+              <label for="editPlatform">プラットフォーム</label>
+              <select class="text-input" id="editPlatform">
+                ${platOpts.map(([v, label]) => `<option value="${esc(v)}" ${r.platform === v ? 'selected' : ''}>${esc(label)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field-group">
+              <label for="editSiteLabel">サイト表示名</label>
+              <input class="text-input" id="editSiteLabel" type="text" value="${esc(r.site_label || '')}" placeholder="例：Instagram、クックパッド">
+            </div>
+            <div class="field-group">
+              <label for="editCreator">クリエイター・投稿者</label>
+              <input class="text-input" id="editCreator" type="text" value="${esc(r.creator || '')}" placeholder="例：@account、料理家名">
+            </div>
+          </div>
+          <div class="field-group">
+            <label for="editExtraUrls">関連 URL（2件目以降・1行に1つ）</label>
+            <textarea class="edit-textarea is-compact" id="editExtraUrls" rows="2" placeholder="https://...">${esc((r.extra_urls || []).join('\n'))}</textarea>
+          </div>
+        </section>
+
+        <!-- 3. 材料（検索タグ & チェックリスト） -->
+        <section class="edit-section">
+          <div class="edit-section-head">
+            <h4>3. 材料（検索タグ・チェックリスト）</h4>
+            <button type="button" class="btn btn-xs" id="btnReextractIngs" title="入力中の料理名・材料・本文から検索タグを再抽出します">料理名・本文から自動再抽出</button>
+          </div>
+          <div class="field-group">
+            <label for="editIngInput">検索・絞り込み用タグ（冷蔵庫フィルタ連動）</label>
+            <div class="edit-tag-list" id="editIngTags"></div>
+            <div class="edit-input-row">
+              <input class="text-input" id="editIngInput" type="text" list="editIngDatalist" placeholder="食材を追加（読点区切り可・Enterで追加）" autocomplete="off">
+              <datalist id="editIngDatalist">
+                ${knownIngs.map((ing) => `<option value="${esc(ing)}"></option>`).join('')}
+              </datalist>
+              <button type="button" class="btn btn-xs" id="btnAddIngTag">＋ 追加</button>
+            </div>
+            <p class="edit-hint" id="editIngStatus"></p>
+          </div>
+          <div class="field-group">
+            <label for="editRawIngredients">買い物メモ・チェックリスト用（読点・カンマ・改行区切り）</label>
+            <textarea class="edit-textarea is-compact" id="editRawIngredients" rows="2" placeholder="豚バラ、白菜、しょうが、ポン酢">${esc((r.raw_ingredients || []).join('、'))}</textarea>
+          </div>
+        </section>
+
+        <!-- 4. レシピ本文・メモ・キャプション -->
+        <section class="edit-section">
+          <div class="edit-section-head">
+            <h4>4. レシピ本文・メモ・キャプション</h4>
+          </div>
+          ${hadInlineNote && hadStructuredText ? '<p class="edit-hint is-warn">※ カード/詳細画面で直接編集した内容が「自分のメモ」に入っています（重複防止のため分量・手順は空欄にしています。必要なら振り分けて保存してください）。</p>' : ''}
+          <div class="field-group">
+            <label for="editIngredientsDetail">分量・詳細食材</label>
+            <textarea class="edit-textarea" id="editIngredientsDetail" rows="3" placeholder="豚バラ 200g、白菜 1/4玉...">${esc(initDetail)}</textarea>
+          </div>
+          <div class="field-group">
+            <label for="editSteps">作り方・手順</label>
+            <textarea class="edit-textarea" id="editSteps" rows="4" placeholder="1. 材料を切る...">${esc(initSteps)}</textarea>
+          </div>
+          <div class="field-group">
+            <label for="editUserMemo">自分のメモ・フリーテキスト</label>
+            <textarea class="edit-textarea" id="editUserMemo" rows="4" placeholder="コツ・アレンジ・味メモなど...">${esc(initMemo)}</textarea>
+          </div>
+          <div class="field-group">
+            <div class="edit-field-head">
+              <label for="editSnsCaption">SNS / 記事キャプション（自動取得テキスト）</label>
+              <button type="button" class="edit-link-btn" id="btnClearCaption">クリア</button>
+            </div>
+            <textarea class="edit-textarea is-compact" id="editSnsCaption" rows="3" placeholder="誤った記事の説明が入っている場合はクリアできます">${esc(r.sns_caption || '')}</textarea>
+          </div>
+        </section>
+
+        <!-- 5. 家族の好み -->
+        <section class="edit-section">
+          <div class="edit-section-head">
+            <h4>5. 家族の好み</h4>
+            <span class="edit-hint">※ タップで切替（即座に反映されます）</span>
+          </div>
+          <div id="editFamilyHost">${renderInteractiveFamilyBar(r)}</div>
+        </section>
+
+        <!-- 6. 作った日（献立ログ履歴） -->
+        <section class="edit-section">
+          <div class="edit-section-head">
+            <h4>6. 作った日（献立ログ） <span class="chip-num" id="editCookCountBadge">${draftDates.length}回</span></h4>
+            <button type="button" class="btn btn-xs" id="btnAddCookedDate">＋ 作った日を追加</button>
+          </div>
+          <div class="edit-date-list" id="editDateList"></div>
+          <p class="edit-hint">※ 保存時に日付の新しい順へ並び替え、調理回数と並び替え日付を自動更新します。</p>
+        </section>
+
+        <!-- 7. 写真・カバー・デフォルト画像 -->
+        <section class="edit-section">
+          <div class="edit-section-head">
+            <h4>7. 写真・カバー・デフォルト画像</h4>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;">
+              <label class="btn btn-xs" style="cursor:pointer;">
+                📸 自炊写真を追加
+                <input type="file" id="editAddPhotoInput" accept="image/*" hidden>
+              </label>
+              <button type="button" class="btn btn-xs" id="btnResetDraftCover" ${draftCover ? '' : 'hidden'}>カバー指定を自動に戻す</button>
+            </div>
+          </div>
+          <div id="editPhotosContainer"></div>
+          <p class="edit-hint">※ 追加した写真は保存後に上部の「GitHubへ保存」を押すと暗号化アップロードされます。</p>
+          <div class="field-group" style="margin-top:4px;">
+            <label>実写真がないときのデフォルト料理画像</label>
+            <div class="edit-dish-picker" id="editDishPicker">
+              ${dishOptions.map((opt) => `
+                <button type="button" class="edit-dish-opt ${draftDishPhoto === opt.path ? 'is-selected' : ''}" data-dish-path="${esc(opt.path)}" title="${esc(opt.label)}">
+                  <img src="./${esc(opt.path)}" alt="${esc(opt.label)}" loading="lazy">
+                  <span>${esc(opt.label)}</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        </section>
+
+        <!-- 8. 詳細・管理項目（折りたたみ） -->
+        <details class="edit-advanced">
+          <summary>詳細・管理項目（埋め込みID・出典タグ・並び替え日付）</summary>
+          <div class="edit-advanced-body">
+            <div class="edit-grid-3">
+              <div class="field-group">
+                <label for="editYoutubeId">YouTube 動画 ID</label>
+                <input class="text-input" id="editYoutubeId" type="text" value="${esc(r.youtube_id || '')}" placeholder="例：dQw4w9WgXcQ">
+              </div>
+              <div class="field-group">
+                <label for="editSortDate">並び替え基準日</label>
+                <input class="text-input" id="editSortDate" type="date" value="${esc(origSortDate)}">
+              </div>
+            </div>
+            <div class="field-group">
+              <label for="editInstagramEmbed">Instagram 埋め込み URL</label>
+              <input class="text-input" id="editInstagramEmbed" type="url" value="${esc(r.instagram_embed || '')}" placeholder="https://www.instagram.com/reel/.../embed/">
+            </div>
+            <div class="field-group">
+              <label>出典タグ（内部メタデータ）</label>
+              <div class="edit-checkbox-row" id="editSourcesRow">
+                ${SOURCE_TAG_OPTIONS.map(([val, label]) => `
+                  <label class="edit-checkbox-label">
+                    <input type="checkbox" data-source-tag="${esc(val)}" ${currentSources.has(val) ? 'checked' : ''}>
+                    <span>${esc(label)}</span>
+                  </label>
+                `).join('')}
+              </div>
+              ${preservedUnknownSources.length ? `<p class="edit-hint">その他のタグ（保持）: ${esc(preservedUnknownSources.join(', '))}</p>` : ''}
+            </div>
+            <p class="edit-hint">並び替え基準日を変更しない場合は、最新の「作った日」（なければ登録日）から自動更新されます。</p>
+          </div>
+        </details>
+
+        <!-- Sticky Action Bar -->
+        <div class="edit-sticky-bar">
+          <button type="button" class="btn btn-danger" id="btnDeleteRecipe">🗑 このレシピを削除</button>
+          <div class="edit-sticky-right">
+            <span class="edit-error-msg" id="editErrorMsg" role="alert"></span>
+            <button type="button" class="btn" id="btnCancelEdit">キャンセル</button>
+            <button type="submit" class="btn btn-primary" id="btnSaveEdit">変更を保存する</button>
+          </div>
+        </div>
+      </form>
+    `;
+
+    const form = document.getElementById('recipeEditForm');
+    const titleInput = document.getElementById('editTitle');
+    const urlInput = document.getElementById('editUrl');
+    const origUrlInput = document.getElementById('editOriginalUrl');
+    const origOpenLink = document.getElementById('editOrigOpenLink');
+    const restoreOrigBtn = document.getElementById('btnRestoreOrigUrl');
+    const platformSelect = document.getElementById('editPlatform');
+    const siteLabelInput = document.getElementById('editSiteLabel');
+    const youtubeIdInput = document.getElementById('editYoutubeId');
+    const igEmbedInput = document.getElementById('editInstagramEmbed');
+    const rawIngInput = document.getElementById('editRawIngredients');
+    const detailInput = document.getElementById('editIngredientsDetail');
+    const stepsInput = document.getElementById('editSteps');
+    const memoInput = document.getElementById('editUserMemo');
+    const captionInput = document.getElementById('editSnsCaption');
+    const ingTagsEl = document.getElementById('editIngTags');
+    const ingInput = document.getElementById('editIngInput');
+    const ingStatusEl = document.getElementById('editIngStatus');
+    const dateListEl = document.getElementById('editDateList');
+    const cookCountBadge = document.getElementById('editCookCountBadge');
+    const photosContainer = document.getElementById('editPhotosContainer');
+    const resetCoverBtn = document.getElementById('btnResetDraftCover');
+    const dishPickerEl = document.getElementById('editDishPicker');
+    const errorMsgEl = document.getElementById('editErrorMsg');
+
+    form.addEventListener('input', markFormDirty);
+    form.addEventListener('change', markFormDirty);
+
+    // URL auto-detection (respects manual overrides unless forced via button)
+    let lastAuto = deriveUrlFields(r.url || '');
+    function applyUrlAutoDetect(force) {
+      const next = deriveUrlFields(urlInput.value.trim());
+      if (force || platformSelect.value === lastAuto.platform) {
+        if (!Array.from(platformSelect.options).some((o) => o.value === next.platform)) {
+          const opt = document.createElement('option');
+          opt.value = next.platform;
+          opt.textContent = next.platform;
+          platformSelect.appendChild(opt);
+        }
+        platformSelect.value = next.platform;
+      }
+      if (force || !siteLabelInput.value.trim() || siteLabelInput.value.trim() === lastAuto.site_label) {
+        siteLabelInput.value = next.site_label;
+      }
+      if (force || youtubeIdInput.value.trim() === lastAuto.youtube_id) {
+        youtubeIdInput.value = next.youtube_id;
+      }
+      if (force || igEmbedInput.value.trim() === lastAuto.instagram_embed) {
+        igEmbedInput.value = next.instagram_embed;
+      }
+      lastAuto = next;
+    }
+
+    urlInput.addEventListener('change', () => applyUrlAutoDetect(false));
+    document.getElementById('btnAutoDetectUrl').addEventListener('click', () => {
+      if (SYNC && urlInput.value.trim()) {
+        urlInput.value = SYNC.canonicalizeUrl(urlInput.value.trim());
+      }
+      applyUrlAutoDetect(true);
+      markFormDirty();
+    });
+
+    function syncOrigUrlButtons() {
+      const raw = origUrlInput.value.trim();
+      const href = safeHttpUrl(raw);
+      origOpenLink.hidden = !href;
+      if (href) origOpenLink.href = href;
+      restoreOrigBtn.hidden = !raw;
+    }
+    origUrlInput.addEventListener('input', syncOrigUrlButtons);
+    restoreOrigBtn.addEventListener('click', () => {
+      const raw = origUrlInput.value.trim();
+      if (!raw) return;
+      urlInput.value = SYNC ? SYNC.canonicalizeUrl(raw) : raw;
+      applyUrlAutoDetect(true);
+      markFormDirty();
+      showToast('元のURLをメインURLにセットしました');
+    });
+
+    document.getElementById('btnClearCaption').addEventListener('click', () => {
+      if (!captionInput.value) return;
+      captionInput.value = '';
+      markFormDirty();
+    });
+
+    // Ingredient tag chips
+    function renderEditIngTags() {
+      if (!draftIngredients.length) {
+        ingTagsEl.innerHTML = '<span class="edit-hint">タグ未設定</span>';
+        return;
+      }
+      ingTagsEl.innerHTML = draftIngredients.map((ing, i) => `
+        <span class="edit-tag-chip">${esc(ing)}<button type="button" data-rm-ing-idx="${i}" aria-label="${esc(ing)}を削除">×</button></span>
+      `).join('');
+    }
+    renderEditIngTags();
+
+    ingTagsEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-rm-ing-idx]');
+      if (!btn) return;
+      draftIngredients.splice(Number(btn.dataset.rmIngIdx), 1);
+      markFormDirty();
+      renderEditIngTags();
+    });
+
+    function addIngFromInput(refocus = true) {
+      const raw = ingInput.value.trim();
+      if (!raw) return;
+      const tokens = raw.split(/[、,，\n]+/).map((s) => s.trim()).filter(Boolean);
+      let added = 0;
+      for (const tok of tokens) {
+        if (!draftIngredients.includes(tok)) {
+          draftIngredients.push(tok);
+          added++;
+        }
+      }
+      ingInput.value = '';
+      if (added > 0) {
+        markFormDirty();
+        renderEditIngTags();
+      }
+      if (refocus) ingInput.focus();
+    }
+
+    document.getElementById('btnAddIngTag').addEventListener('click', addIngFromInput);
+    ingInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        addIngFromInput();
+      }
+    });
+
+    document.getElementById('btnReextractIngs').addEventListener('click', () => {
+      if (!SYNC) return;
+      const combined = [
+        titleInput.value,
+        rawIngInput.value,
+        detailInput.value,
+        stepsInput.value,
+        memoInput.value,
+      ].join('\n');
+      draftIngredients = SYNC.extractIngredients(combined);
+      markFormDirty();
+      renderEditIngTags();
+      ingStatusEl.textContent = `${draftIngredients.length}件の食材タグを自動抽出しました（不要なものは×で外せます）`;
+    });
+
+    // Family buttons inside edit form
+    el.modalBody.querySelectorAll('#editFamilyHost [data-fam-rid]').forEach((btn) => {
+      btn.addEventListener('click', () => cycleFamilyVote(btn.dataset.famRid, btn.dataset.famMember));
+    });
+
+    // Cooked dates dynamic rows
+    function renderEditDates() {
+      cookCountBadge.textContent = `${draftDates.filter((d) => d.date).length}回`;
+      if (!draftDates.length) {
+        dateListEl.innerHTML = '<p class="edit-hint">まだ作った日の記録がありません。</p>';
+        return;
+      }
+      dateListEl.innerHTML = draftDates.map((d, i) => `
+        <div class="edit-date-row" data-date-idx="${i}">
+          <input class="text-input" type="date" data-cd-date="${i}" value="${esc(d.date)}">
+          <select class="text-input" data-cd-meal="${i}">
+            <option value="" ${!d.meal ? 'selected' : ''}>指定なし</option>
+            <option value="朝" ${d.meal === '朝' ? 'selected' : ''}>朝</option>
+            <option value="昼" ${d.meal === '昼' ? 'selected' : ''}>昼</option>
+            <option value="夜" ${d.meal === '夜' ? 'selected' : ''}>夜</option>
+            ${d.meal && !['朝', '昼', '夜'].includes(d.meal) ? `<option value="${esc(d.meal)}" selected>${esc(d.meal)}</option>` : ''}
+          </select>
+          <button type="button" class="btn btn-xs" data-rm-date="${i}" aria-label="削除">×</button>
+        </div>
+      `).join('');
+    }
+    renderEditDates();
+
+    dateListEl.addEventListener('change', (e) => {
+      const di = e.target.closest('[data-cd-date]');
+      if (di) {
+        draftDates[Number(di.dataset.cdDate)].date = di.value;
+        cookCountBadge.textContent = `${draftDates.filter((d) => d.date).length}回`;
+        return;
+      }
+      const mi = e.target.closest('[data-cd-meal]');
+      if (mi) {
+        draftDates[Number(mi.dataset.cdMeal)].meal = mi.value;
+      }
+    });
+
+    dateListEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-rm-date]');
+      if (!btn) return;
+      draftDates.splice(Number(btn.dataset.rmDate), 1);
+      markFormDirty();
+      renderEditDates();
+    });
+
+    document.getElementById('btnAddCookedDate').addEventListener('click', () => {
+      draftDates.unshift({ date: todayIsoStr(), meal: '夜' });
+      markFormDirty();
+      renderEditDates();
+    });
+
+    // Photos editor
+    function renderEditPhotos() {
+      resetCoverBtn.hidden = !draftCover;
+      if (!draftCookedPhotos.length && !draftKeepPhotos.length) {
+        photosContainer.innerHTML = '<p class="edit-hint">登録されている自炊写真・保存写真はありません。</p>';
+        return;
+      }
+      const rows = [];
+      draftCookedPhotos.forEach((cp, i) => {
+        const isHidden = draftHidden.has(cp.path);
+        const isCover = !isHidden && draftCover === cp.path;
+        const mealVal = cp.meal || '';
+        rows.push(`
+          <div class="edit-photo-row ${isHidden ? 'is-hidden' : ''} ${isCover ? 'is-cover' : ''}">
+            <img class="edit-photo-thumb" src="./${esc(draftDishPhoto)}" data-edit-thumb-path="${esc(cp.path)}" alt="自炊写真 ${i + 1}">
+            <div class="edit-photo-fields">
+              <div class="edit-photo-label">🍳 自炊写真 #${i + 1}${isHidden ? '（非表示中）' : ''}${isCover ? ' · ★カバー' : ''}</div>
+              <div class="edit-photo-meta-grid">
+                <input class="text-input" type="text" data-cp-taken="${i}" value="${esc(cp.taken)}" placeholder="撮影日時（例: 2026-12-01 19:30）">
+                <select class="text-input" data-cp-meal="${i}">
+                  <option value="" ${!mealVal ? 'selected' : ''}>指定なし</option>
+                  <option value="朝" ${mealVal === '朝' ? 'selected' : ''}>朝</option>
+                  <option value="昼" ${mealVal === '昼' ? 'selected' : ''}>昼</option>
+                  <option value="夜" ${mealVal === '夜' ? 'selected' : ''}>夜</option>
+                  ${mealVal && !['朝', '昼', '夜'].includes(mealVal) ? `<option value="${esc(mealVal)}" selected>${esc(mealVal)}</option>` : ''}
+                </select>
+              </div>
+              <input class="text-input" type="url" data-cp-url="${i}" value="${esc(cp.gphotos_url)}" placeholder="Google Photos リンク（任意）">
+              <div class="edit-photo-btns">
+                ${!isHidden ? `<button type="button" class="btn btn-xs ${isCover ? 'is-active' : ''}" data-cp-cover="${i}">${isCover ? '★ カバー中' : '☆ カバーにする'}</button>` : ''}
+                <button type="button" class="btn btn-xs" data-cp-toggle-hide="${i}">${isHidden ? '再表示する' : '非表示にする'}</button>
+                <button type="button" class="btn btn-xs" data-cp-del="${i}">削除</button>
+              </div>
+            </div>
+          </div>
+        `);
+      });
+
+      draftKeepPhotos.forEach((kp, i) => {
+        const isCover = draftCover === kp;
+        const shortName = kp.split('/').pop() || kp;
+        rows.push(`
+          <div class="edit-photo-row ${isCover ? 'is-cover' : ''}">
+            <img class="edit-photo-thumb" src="./${esc(draftDishPhoto)}" data-edit-thumb-path="${esc(kp)}" alt="保存写真 ${i + 1}">
+            <div class="edit-photo-fields">
+              <div class="edit-photo-label">📷 Keep保存写真 #${i + 1}（${esc(shortName)}）${isCover ? ' · ★カバー' : ''}</div>
+              <div class="edit-photo-btns">
+                <button type="button" class="btn btn-xs ${isCover ? 'is-active' : ''}" data-kp-cover="${i}">${isCover ? '★ カバー中' : '☆ カバーにする'}</button>
+                <button type="button" class="btn btn-xs" data-kp-del="${i}">削除</button>
+              </div>
+            </div>
+          </div>
+        `);
+      });
+
+      photosContainer.innerHTML = `<div class="edit-photo-list">${rows.join('')}</div>`;
+      photosContainer.querySelectorAll('[data-edit-thumb-path]').forEach((imgEl) => {
+        const p = imgEl.dataset.editThumbPath;
+        decryptPhotoAsset(p).then((url) => {
+          if (url && imgEl.dataset.editThumbPath === p) imgEl.src = url;
+        });
+      });
+    }
+    renderEditPhotos();
+
+    photosContainer.addEventListener('input', (e) => {
+      const t = e.target.closest('[data-cp-taken]');
+      if (t) { draftCookedPhotos[Number(t.dataset.cpTaken)].taken = t.value; return; }
+      const u = e.target.closest('[data-cp-url]');
+      if (u) { draftCookedPhotos[Number(u.dataset.cpUrl)].gphotos_url = u.value; }
+    });
+    photosContainer.addEventListener('change', (e) => {
+      const m = e.target.closest('[data-cp-meal]');
+      if (m) { draftCookedPhotos[Number(m.dataset.cpMeal)].meal = m.value; }
+    });
+    photosContainer.addEventListener('click', (e) => {
+      const thumb = e.target.closest('.edit-photo-thumb');
+      if (thumb) { openLightbox(thumb.src); return; }
+
+      const cpCover = e.target.closest('[data-cp-cover]');
+      if (cpCover) {
+        const cp = draftCookedPhotos[Number(cpCover.dataset.cpCover)];
+        if (cp) { draftCover = cp.path; markFormDirty(); renderEditPhotos(); }
+        return;
+      }
+      const cpHide = e.target.closest('[data-cp-toggle-hide]');
+      if (cpHide) {
+        const cp = draftCookedPhotos[Number(cpHide.dataset.cpToggleHide)];
+        if (cp) {
+          if (draftHidden.has(cp.path)) draftHidden.delete(cp.path);
+          else {
+            draftHidden.add(cp.path);
+            if (draftCover === cp.path) draftCover = '';
+          }
+          markFormDirty();
+          renderEditPhotos();
+        }
+        return;
+      }
+      const cpDel = e.target.closest('[data-cp-del]');
+      if (cpDel) {
+        const [removed] = draftCookedPhotos.splice(Number(cpDel.dataset.cpDel), 1);
+        if (removed) {
+          draftHidden.delete(removed.path);
+          if (draftCover === removed.path) draftCover = '';
+        }
+        markFormDirty();
+        renderEditPhotos();
+        return;
+      }
+      const kpCover = e.target.closest('[data-kp-cover]');
+      if (kpCover) {
+        const kp = draftKeepPhotos[Number(kpCover.dataset.kpCover)];
+        if (kp) { draftCover = kp; markFormDirty(); renderEditPhotos(); }
+        return;
+      }
+      const kpDel = e.target.closest('[data-kp-del]');
+      if (kpDel) {
+        const [removed] = draftKeepPhotos.splice(Number(kpDel.dataset.kpDel), 1);
+        if (removed && draftCover === removed) draftCover = '';
+        markFormDirty();
+        renderEditPhotos();
+      }
+    });
+
+    resetCoverBtn.addEventListener('click', () => {
+      draftCover = '';
+      markFormDirty();
+      renderEditPhotos();
+    });
+
+    const editAddPhotoInput = document.getElementById('editAddPhotoInput');
+    if (editAddPhotoInput && SYNC) {
+      editAddPhotoInput.addEventListener('change', async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        try {
+          const { previewUrl, encBytes } = await SYNC.resizeAndEncryptPhoto(file, activeAesKey);
+          createdBlobUrls.push(previewUrl);
+          const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) + '_' + Math.random().toString(36).slice(2, 5);
+          const photoPath = encBytes ? `assets/cooked_enc/u_${stamp}.enc` : previewUrl;
+          if (encBytes) {
+            encPhotoCache.set(photoPath, Promise.resolve(previewUrl));
+            draftPendingUploads.push({ repoPath: photoPath, bytes: encBytes });
+          }
+          draftCookedPhotos.unshift({
+            path: photoPath,
+            taken: `${todayIsoStr()} ${new Date().toTimeString().slice(0, 5)}`,
+            meal: new Date().getHours() < 16 ? '昼' : '夜',
+            gphotos_url: '',
+          });
+          draftCover = photoPath;
+          markFormDirty();
+          renderEditPhotos();
+        } catch (err) {
+          alert('写真の読み込みに失敗しました: ' + (err && err.message ? err.message : err));
+        } finally {
+          e.target.value = '';
+        }
+      });
+    }
+
+    // Dish photo picker
+    dishPickerEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-dish-path]');
+      if (!btn) return;
+      draftDishPhoto = btn.dataset.dishPath;
+      dishPickerEl.querySelectorAll('.edit-dish-opt').forEach((b) => {
+        b.classList.toggle('is-selected', b.dataset.dishPath === draftDishPhoto);
+      });
+      markFormDirty();
+    });
+
+    // Cancel & Delete
+    document.getElementById('btnCancelEdit').addEventListener('click', () => {
+      if (activeEditDirty && !confirm('未保存の変更があります。破棄して閲覧に戻りますか？')) return;
+      openRecipeModal(r.id, false);
+    });
+    document.getElementById('btnDeleteRecipe').addEventListener('click', () => {
+      deleteRecipeById(r.id);
+    });
+
+    // Save handler (also Ctrl/Cmd + Enter)
+    form.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        form.requestSubmit();
+      }
+    });
+
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      errorMsgEl.textContent = '';
+
+      if (ingInput.value.trim()) addIngFromInput(false);
+
+      const newTitle = titleInput.value.trim();
+      if (!newTitle) {
+        errorMsgEl.textContent = '料理名を入力してください。';
+        titleInput.focus();
+        return;
+      }
+
+      const rawUrl = urlInput.value.trim();
+      const cleanUrl = (rawUrl && SYNC) ? SYNC.canonicalizeUrl(rawUrl) : rawUrl;
+      const cleanOrigUrl = origUrlInput.value.trim();
+      const extraUrls = Array.from(new Set(
+        document.getElementById('editExtraUrls').value
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      ));
+
+      const rawIngs = Array.from(new Set(
+        rawIngInput.value
+          .split(/[、,，\r\n]+/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      ));
+
+      const ratingRaw = document.getElementById('editRating').value.trim();
+      const parsedRating = ratingRaw === '' ? null : Number(ratingRaw);
+      const cleanRating = (parsedRating !== null && Number.isFinite(parsedRating)) ? parsedRating : null;
+
+      const cleanDates = draftDates
+        .map((d) => ({ date: (d.date || '').trim(), meal: (d.meal || '').trim() }))
+        .filter((d) => d.date)
+        .sort((a, b) => b.date.localeCompare(a.date));
+
+      const createdDate = document.getElementById('editCreatedDate').value.trim();
+      const sortDateVal = document.getElementById('editSortDate').value.trim();
+      const finalSortDate = (sortDateVal && sortDateVal !== origSortDate)
+        ? sortDateVal
+        : ((cleanDates[0] && cleanDates[0].date) || createdDate || '');
+
+      const checkedSources = Array.from(form.querySelectorAll('[data-source-tag]:checked'))
+        .map((cb) => cb.dataset.sourceTag);
+      const finalSources = Array.from(new Set([...checkedSources, ...preservedUnknownSources]));
+
+      const cleanCookedPhotos = draftCookedPhotos.map((cp) => ({
+        path: cp.path,
+        taken: (cp.taken || '').trim(),
+        meal: (cp.meal || '').trim(),
+        gphotos_url: (cp.gphotos_url || '').trim(),
+      }));
+      const cleanKeepPhotos = draftKeepPhotos.slice();
+
+      const ytId = youtubeIdInput.value.trim() || null;
+      const igEmb = igEmbedInput.value.trim() || null;
+
+      // Flush newly uploaded encrypted photos only for kept paths
+      const keptCookedSet = new Set(cleanCookedPhotos.map((cp) => cp.path));
+      for (const up of draftPendingUploads) {
+        if (keptCookedSet.has(up.repoPath)) {
+          pendingPhotoUploads.push(up);
+        }
+      }
+
+      const patchObj = {
+        title: newTitle,
+        auto_titled: false,
+        url: cleanUrl,
+        extra_urls: extraUrls,
+        original_url: cleanOrigUrl,
+        platform: platformSelect.value,
+        site_label: siteLabelInput.value.trim() || (SYNC ? SYNC.getSiteLabel(cleanUrl) : 'マイレシピ'),
+        creator: document.getElementById('editCreator').value.trim(),
+        category: document.getElementById('editCategory').value,
+        cuisine_genre: document.getElementById('editGenre').value.trim(),
+        season: document.getElementById('editSeason').value,
+        rating: cleanRating,
+        ingredients: draftIngredients.slice(),
+        raw_ingredients: rawIngs,
+        ingredients_detail: detailInput.value.trim(),
+        steps: stepsInput.value.trim(),
+        user_memo: memoInput.value.trim(),
+        sns_caption: captionInput.value.trim(),
+        source_type: document.getElementById('editSourceType').value,
+        sources: finalSources,
+        has_sheet_data: document.getElementById('editHasSheetData').checked,
+        cooked_dates: cleanDates,
+        created_date: createdDate,
+        sort_date: finalSortDate,
+        cook_count: cleanDates.length,
+        dish_photo: draftDishPhoto,
+        cooked_photos: cleanCookedPhotos,
+        keep_photos: cleanKeepPhotos,
+        youtube_id: ytId,
+        instagram_embed: igEmb,
+      };
+
+      applyPatchToRecipe(r, patchObj);
+
+      // Clear inline note & mergedDatesMap since structured fields and cooked_dates are now authoritative
+      if (Object.prototype.hasOwnProperty.call(customNotes, r.id)) {
+        delete customNotes[r.id];
+        saveJson(LS_NOTES, customNotes);
+      }
+      if (Object.prototype.hasOwnProperty.call(mergedDatesMap, r.id)) {
+        delete mergedDatesMap[r.id];
+        saveJson(LS_MERGED_DATES, mergedDatesMap);
+      }
+
+      // Sync cover & hidden cooked photo flags
+      const remainingHidden = Array.from(draftHidden).filter((p) => keptCookedSet.has(p));
+      if (remainingHidden.length) hiddenCooked[r.id] = remainingHidden;
+      else delete hiddenCooked[r.id];
+      saveJson(LS_HIDDEN_COOKED, hiddenCooked);
+
+      const visiblePaths = new Set([
+        ...cleanCookedPhotos.filter((cp) => !draftHidden.has(cp.path)).map((cp) => cp.path),
+        ...cleanKeepPhotos,
+      ]);
+      if (draftCover && visiblePaths.has(draftCover)) customCovers[r.id] = draftCover;
+      else delete customCovers[r.id];
+      saveJson(LS_COVERS, customCovers);
+
+      const addedIdx = addedRecipes.findIndex((x) => x.id === r.id);
+      if (addedIdx >= 0) {
+        addedRecipes[addedIdx] = Object.assign({}, r);
+        saveJson(LS_ADDED_RECIPES, addedRecipes);
+        if (Object.prototype.hasOwnProperty.call(customPatches, r.id)) {
+          delete customPatches[r.id];
+          saveJson(LS_PATCHES, customPatches);
+        }
+      } else {
+        customPatches[r.id] = patchObj;
+        saveJson(LS_PATCHES, customPatches);
+      }
+
+      markDirty();
+      initMasthead();
+      refreshAll(false);
+      activeEditDirty = false;
+      openRecipeModal(r.id, false);
+      showToast('変更を保存しました ✓');
+    });
+
+    el.modalBody.scrollTop = 0;
+    el.detailModal.classList.add('is-open');
+    document.body.style.overflow = 'hidden';
+  }
+
+  function closeModal(modalEl, force = false) {
     if (!modalEl) return;
+    if (modalEl === el.detailModal && !force && activeModalMode === 'edit' && activeEditDirty) {
+      if (!confirm('未保存の変更があります。破棄して閉じますか？')) return;
+    }
     modalEl.classList.remove('is-open');
     if (modalEl === el.detailModal) {
       const host = document.getElementById('modalEmbedHost');
       if (host) host.innerHTML = '';
+      activeModalRecipeId = null;
+      activeModalMode = 'view';
+      activeEditDirty = false;
     }
     const anyOpen = [el.detailModal, el.importModal, el.gachaModal, el.syncModal].some((m) => m && m.classList.contains('is-open'));
     if (!anyOpen) document.body.style.overflow = '';
@@ -2026,6 +3170,8 @@
 
     el.syncStatsGrid.innerHTML = `
       <div class="sync-stat-card"><div class="sync-stat-num">${addedRecipes.length}</div><div class="sync-stat-label">追加レシピ</div></div>
+      <div class="sync-stat-card"><div class="sync-stat-num">${Object.keys(customPatches).length}</div><div class="sync-stat-label">項目修正</div></div>
+      <div class="sync-stat-card"><div class="sync-stat-num">${deletedIds.size}</div><div class="sync-stat-label">削除</div></div>
       <div class="sync-stat-card"><div class="sync-stat-num">${Object.keys(customNotes).length}</div><div class="sync-stat-label">編集メモ</div></div>
       <div class="sync-stat-card"><div class="sync-stat-num">${Object.keys(customFamily).length}</div><div class="sync-stat-label">家族の好み</div></div>
       <div class="sync-stat-card"><div class="sync-stat-num">${mealWorkspace.shopping.length}</div><div class="sync-stat-label">買い物項目</div></div>
@@ -2036,10 +3182,12 @@
 
   function exportEditsJson() {
     const bundle = {
-      version: 2,
+      version: 3,
       exported_at: new Date().toISOString(),
       notes: customNotes,
       family: customFamily,
+      patches: customPatches,
+      deletedIds: Array.from(deletedIds),
       favs: Array.from(favSet),
       covers: customCovers,
       hiddenCooked: hiddenCooked,
@@ -2063,20 +3211,28 @@
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result || '{}'));
-        if (parsed.notes) { Object.assign(customNotes, parsed.notes); saveJson(LS_NOTES, customNotes); }
-        if (parsed.family) {
-          for (const [rid, fobj] of Object.entries(parsed.family)) {
-            customFamily[rid] = Object.assign({}, customFamily[rid] || {}, fobj);
+        if (Array.isArray(parsed.deletedIds)) {
+          parsed.deletedIds.forEach((id) => {
+            if (id) deletedIds.add(id);
+          });
+          RECIPES = RECIPES.filter((r) => !deletedIds.has(r.id));
+          addedRecipes = addedRecipes.filter((r) => !deletedIds.has(r.id));
+          for (const id of deletedIds) {
+            favSet.delete(id);
+            delete customPatches[id];
+            delete customNotes[id];
+            delete customFamily[id];
           }
-          saveJson(LS_FAMILY, customFamily);
+          saveJson(LS_DELETED, Array.from(deletedIds));
+          saveJson(LS_ADDED_RECIPES, addedRecipes);
+          saveJson(LS_FAVS, Array.from(favSet));
         }
-        if (Array.isArray(parsed.favs)) { parsed.favs.forEach((id) => favSet.add(id)); saveJson(LS_FAVS, Array.from(favSet)); }
-        if (parsed.covers) { Object.assign(customCovers, parsed.covers); saveJson(LS_COVERS, customCovers); }
-        if (parsed.hiddenCooked) { Object.assign(hiddenCooked, parsed.hiddenCooked); saveJson(LS_HIDDEN_COOKED, hiddenCooked); }
         if (Array.isArray(parsed.addedRecipes)) {
           const existingIds = new Set(RECIPES.map((x) => x.id));
           for (const nr of parsed.addedRecipes) {
+            if (!nr || !nr.id || deletedIds.has(nr.id)) continue;
             if (!existingIds.has(nr.id)) {
+              if (SYNC) SYNC.rebuildSearchIndex(nr);
               RECIPES.unshift(nr);
               addedRecipes.unshift(nr);
               existingIds.add(nr.id);
@@ -2084,6 +3240,33 @@
           }
           saveJson(LS_ADDED_RECIPES, addedRecipes);
         }
+        if (parsed.patches && typeof parsed.patches === 'object') {
+          for (const [rid, patch] of Object.entries(parsed.patches)) {
+            if (deletedIds.has(rid) || !patch || typeof patch !== 'object') continue;
+            customPatches[rid] = Object.assign({}, customPatches[rid] || {}, patch);
+            const target = RECIPES.find((x) => x.id === rid);
+            if (target) applyPatchToRecipe(target, customPatches[rid]);
+          }
+          saveJson(LS_PATCHES, customPatches);
+        }
+        if (parsed.notes) {
+          for (const [rid, txt] of Object.entries(parsed.notes)) {
+            if (!deletedIds.has(rid)) customNotes[rid] = txt;
+          }
+          saveJson(LS_NOTES, customNotes);
+        }
+        if (parsed.family) {
+          for (const [rid, fobj] of Object.entries(parsed.family)) {
+            if (!deletedIds.has(rid)) customFamily[rid] = Object.assign({}, customFamily[rid] || {}, fobj);
+          }
+          saveJson(LS_FAMILY, customFamily);
+        }
+        if (Array.isArray(parsed.favs)) {
+          parsed.favs.forEach((id) => { if (!deletedIds.has(id)) favSet.add(id); });
+          saveJson(LS_FAVS, Array.from(favSet));
+        }
+        if (parsed.covers) { Object.assign(customCovers, parsed.covers); saveJson(LS_COVERS, customCovers); }
+        if (parsed.hiddenCooked) { Object.assign(hiddenCooked, parsed.hiddenCooked); saveJson(LS_HIDDEN_COOKED, hiddenCooked); }
         if (parsed.mealWorkspace) {
           mealWorkspace = parsed.mealWorkspace;
           saveJson(LS_MEAL_WS, mealWorkspace);
@@ -2382,6 +3565,13 @@
         return;
       }
 
+      const editFullBtn = e.target.closest('[data-edit-full-id]');
+      if (editFullBtn) {
+        e.stopPropagation();
+        openRecipeModal(editFullBtn.dataset.editFullId, true);
+        return;
+      }
+
       if (e.target.closest('a[href]')) return;
 
       const openEl = e.target.closest('[data-open-id]');
@@ -2407,6 +3597,17 @@
       }
     });
 
+    if (el.modalEditToggleBtn) {
+      el.modalEditToggleBtn.addEventListener('click', () => {
+        if (!activeModalRecipeId) return;
+        if (activeModalMode === 'view') {
+          openRecipeModal(activeModalRecipeId, true);
+        } else {
+          if (activeEditDirty && !confirm('未保存の変更があります。破棄して閲覧に戻りますか？')) return;
+          openRecipeModal(activeModalRecipeId, false);
+        }
+      });
+    }
     el.modalCloseBtn.addEventListener('click', () => closeModal(el.detailModal));
     el.detailModal.addEventListener('click', (e) => { if (e.target === el.detailModal) closeModal(el.detailModal); });
 
@@ -2446,7 +3647,7 @@
     // Merge cloud-saved user_state (if any) with local state
     const us = payload.user_state || {};
     if (Array.isArray(us.favs)) {
-      us.favs.forEach((id) => favSet.add(id));
+      us.favs.forEach((id) => { if (!deletedIds.has(id)) favSet.add(id); });
     }
     if (us.covers) {
       customCovers = Object.assign({}, us.covers, customCovers);
@@ -2461,7 +3662,7 @@
     // Re-apply locally added recipes not yet synced to cloud
     const existingIds = new Set(RECIPES.map((x) => x.id));
     for (const nr of addedRecipes) {
-      if (!existingIds.has(nr.id)) {
+      if (!deletedIds.has(nr.id) && !existingIds.has(nr.id)) {
         RECIPES.unshift(nr);
         existingIds.add(nr.id);
       }
@@ -2474,6 +3675,20 @@
         if (patch.ingredients) t.ingredients = patch.ingredients;
         if (patch.raw_ingredients) t.raw_ingredients = patch.raw_ingredients;
         if (SYNC) SYNC.rebuildSearchIndex(t);
+      }
+    }
+    // Re-apply full-field patches not yet synced to cloud
+    for (const [rid, patch] of Object.entries(customPatches)) {
+      if (deletedIds.has(rid)) continue;
+      const t = RECIPES.find((x) => x.id === rid);
+      if (t) applyPatchToRecipe(t, patch);
+    }
+    // Remove locally deleted recipes not yet synced to cloud
+    if (deletedIds.size > 0) {
+      RECIPES = RECIPES.filter((r) => !deletedIds.has(r.id));
+      for (const id of deletedIds) {
+        delete customCovers[id];
+        delete hiddenCooked[id];
       }
     }
   }

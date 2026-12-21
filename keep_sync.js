@@ -188,7 +188,8 @@
 
   function getInstagramEmbed(u) {
     if (!u) return null;
-    const m = u.match(/^https:\/\/www\.instagram\.com\/(reel|p)\/([^/]+)\/?$/);
+    const canon = canonicalizeUrl(u);
+    const m = canon.match(/^https:\/\/www\.instagram\.com\/(reel|p)\/([^/]+)\/?$/);
     return m ? `https://www.instagram.com/${m[1]}/${m[2]}/embed/` : null;
   }
 
@@ -636,11 +637,33 @@
     return { owner: m[1], repo: segs[0] || '' };
   }
 
+  const DISH_PHOTO_OPTIONS = [
+    { path: 'assets/dishes/chicken_main.jpg', label: '鶏肉・主菜' },
+    { path: 'assets/dishes/pork_beef_main.jpg', label: '豚・牛肉' },
+    { path: 'assets/dishes/seafood_fish.jpg', label: '魚介' },
+    { path: 'assets/dishes/salad_side.jpg', label: '副菜・サラダ' },
+    { path: 'assets/dishes/mapo_tofu.jpg', label: '中華・麻婆' },
+    { path: 'assets/dishes/gyoza_harumaki.jpg', label: '餃子・春巻き' },
+    { path: 'assets/dishes/takkanmari_nabe.jpg', label: '鍋料理' },
+    { path: 'assets/dishes/soup_tonjiru.jpg', label: 'スープ・汁物' },
+    { path: 'assets/dishes/rice_don_sushi.jpg', label: 'ご飯・丼' },
+    { path: 'assets/dishes/curry_ethnic.jpg', label: 'カレー・エスニック' },
+    { path: 'assets/dishes/pasta_italian.jpg', label: 'パスタ・洋食' },
+    { path: 'assets/dishes/ramen_noodles.jpg', label: '麺・ラーメン' },
+    { path: 'assets/dishes/tacos_party.jpg', label: 'タコス・粉もの' },
+    { path: 'assets/dishes/sweets_bake.jpg', label: 'スイーツ' },
+  ];
+
   window.RecipeBookSync = {
+    DISH_PHOTO_OPTIONS,
     parseKeepText,
     buildSingleRecipe,
     rebuildSearchIndex,
     canonicalizeUrl,
+    getPlatform,
+    getSiteLabel,
+    getYoutubeId,
+    getInstagramEmbed,
     extractIngredients,
     inferCategory,
     pickDishPhoto,
