@@ -187,8 +187,8 @@
     detailModal: document.getElementById('detailModal'),
     modalMetaRow: document.getElementById('modalMetaRow'),
     modalTitle: document.getElementById('modalTitle'),
+    modalToolbar: document.getElementById('modalToolbar'),
     modalBody: document.getElementById('modalBody'),
-    modalEditToggleBtn: document.getElementById('modalEditToggleBtn'),
     modalCloseBtn: document.getElementById('modalCloseBtn'),
 
     importModal: document.getElementById('importModal'),
@@ -393,6 +393,7 @@
     activeModalRecipeId = null;
     activeModalMode = 'view';
     activeEditDirty = false;
+    if (el.modalToolbar) { el.modalToolbar.hidden = true; el.modalToolbar.innerHTML = ''; }
     [el.detailModal, el.importModal, el.gachaModal, el.syncModal, el.photoLightbox].forEach((m) => m && m.classList.remove('is-open'));
     document.body.style.overflow = '';
     el.appShell.hidden = true;
@@ -1959,6 +1960,22 @@
     el.importStatusMsg.textContent = `${count} 件のレシピを取り込みました ✓${shopAdded ? `（買い物リストにも ${shopAdded} 件追加）` : ''} — 上部の「GitHubへ保存」で全端末に反映できます。`;
   }
 
+  function renderModalToolbar(mode) {
+    if (!el.modalToolbar) return;
+    el.modalToolbar.hidden = false;
+    if (mode === 'edit') {
+      el.modalToolbar.innerHTML = `
+        <button type="button" class="btn btn-xs is-active modal-edit-toggle-btn" id="modalEditToggleBtn" aria-pressed="true">← 閲覧に戻る</button>
+        <span class="modal-toolbar-hint">編集中 · 下部から保存・削除できます</span>
+      `;
+    } else {
+      el.modalToolbar.innerHTML = `
+        <button type="button" class="btn btn-xs modal-edit-toggle-btn" id="modalEditToggleBtn" aria-pressed="false">✎ 全項目を編集</button>
+        <span class="modal-toolbar-hint">登録内容の修正・削除</span>
+      `;
+    }
+  }
+
   // ---------- Recipe Detail Modal (View + Full-Field Edit + Encrypted Photo Upload) ----------
   function openRecipeModal(id, startInEditMode = false) {
     const r = RECIPES.find((x) => x.id === id);
@@ -1972,11 +1989,7 @@
     activeModalRecipeId = r.id;
     activeModalMode = 'view';
     activeEditDirty = false;
-    if (el.modalEditToggleBtn) {
-      el.modalEditToggleBtn.textContent = '✎ 全項目を編集';
-      el.modalEditToggleBtn.classList.remove('is-active');
-      el.modalEditToggleBtn.setAttribute('aria-pressed', 'false');
-    }
+    renderModalToolbar('view');
 
     const img = getCardImage(r);
     const gallery = getAllGalleryPhotos(r);
@@ -2265,16 +2278,21 @@
   }
 
   function deriveUrlFields(rawUrl) {
-    const canon = (SYNC && rawUrl) ? SYNC.canonicalizeUrl(rawUrl) : String(rawUrl || '').trim();
-    if (!canon || !SYNC) {
+    const canon = (SYNC && typeof SYNC.canonicalizeUrl === 'function' && rawUrl)
+      ? SYNC.canonicalizeUrl(rawUrl)
+      : String(rawUrl || '').trim();
+    if (!canon) {
       return { platform: 'memo', site_label: 'マイレシピ', youtube_id: '', instagram_embed: '' };
     }
-    return {
-      platform: SYNC.getPlatform(canon),
-      site_label: SYNC.getSiteLabel(canon),
-      youtube_id: SYNC.getYoutubeId(canon) || '',
-      instagram_embed: SYNC.getInstagramEmbed(canon) || '',
-    };
+    if (SYNC && typeof SYNC.getPlatform === 'function' && typeof SYNC.getSiteLabel === 'function') {
+      return {
+        platform: SYNC.getPlatform(canon),
+        site_label: SYNC.getSiteLabel(canon),
+        youtube_id: typeof SYNC.getYoutubeId === 'function' ? (SYNC.getYoutubeId(canon) || '') : '',
+        instagram_embed: typeof SYNC.getInstagramEmbed === 'function' ? (SYNC.getInstagramEmbed(canon) || '') : '',
+      };
+    }
+    return { platform: 'recipe_site', site_label: 'レシピリンク', youtube_id: '', instagram_embed: '' };
   }
 
   function openRecipeEditMode(id) {
@@ -2284,11 +2302,7 @@
     activeModalRecipeId = r.id;
     activeModalMode = 'edit';
     activeEditDirty = false;
-    if (el.modalEditToggleBtn) {
-      el.modalEditToggleBtn.textContent = '← 閲覧に戻る';
-      el.modalEditToggleBtn.classList.add('is-active');
-      el.modalEditToggleBtn.setAttribute('aria-pressed', 'true');
-    }
+    renderModalToolbar('edit');
 
     el.modalMetaRow.innerHTML = `
       <span class="meta-cat">✎ 全項目編集モード</span>
@@ -2342,7 +2356,9 @@
     const currentSources = new Set(r.sources || []);
     const preservedUnknownSources = (r.sources || []).filter((s) => s && !knownSourceTags.has(s));
 
-    const dishOptions = (SYNC && SYNC.DISH_PHOTO_OPTIONS) ? SYNC.DISH_PHOTO_OPTIONS : [];
+    const dishOptions = (SYNC && Array.isArray(SYNC.DISH_PHOTO_OPTIONS) && SYNC.DISH_PHOTO_OPTIONS.length)
+      ? SYNC.DISH_PHOTO_OPTIONS
+      : [];
     const origUrlHref = safeHttpUrl(r.original_url);
 
     el.modalBody.innerHTML = `
@@ -2980,7 +2996,11 @@
     form.addEventListener('keydown', (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
-        form.requestSubmit();
+        if (typeof form.requestSubmit === 'function') {
+          form.requestSubmit();
+        } else {
+          form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+        }
       }
     });
 
@@ -3059,7 +3079,8 @@
         extra_urls: extraUrls,
         original_url: cleanOrigUrl,
         platform: platformSelect.value,
-        site_label: siteLabelInput.value.trim() || (SYNC ? SYNC.getSiteLabel(cleanUrl) : 'マイレシピ'),
+        site_label: siteLabelInput.value.trim()
+          || (SYNC && typeof SYNC.getSiteLabel === 'function' ? SYNC.getSiteLabel(cleanUrl) : 'マイレシピ'),
         creator: document.getElementById('editCreator').value.trim(),
         category: document.getElementById('editCategory').value,
         cuisine_genre: document.getElementById('editGenre').value.trim(),
@@ -3146,6 +3167,10 @@
     if (modalEl === el.detailModal) {
       const host = document.getElementById('modalEmbedHost');
       if (host) host.innerHTML = '';
+      if (el.modalToolbar) {
+        el.modalToolbar.hidden = true;
+        el.modalToolbar.innerHTML = '';
+      }
       activeModalRecipeId = null;
       activeModalMode = 'view';
       activeEditDirty = false;
@@ -3597,9 +3622,10 @@
       }
     });
 
-    if (el.modalEditToggleBtn) {
-      el.modalEditToggleBtn.addEventListener('click', () => {
-        if (!activeModalRecipeId) return;
+    if (el.modalToolbar) {
+      el.modalToolbar.addEventListener('click', (e) => {
+        const btn = e.target.closest('#modalEditToggleBtn');
+        if (!btn || !activeModalRecipeId) return;
         if (activeModalMode === 'view') {
           openRecipeModal(activeModalRecipeId, true);
         } else {
